@@ -6,26 +6,27 @@ defmodule Boruta.Ecto.TokenStore do
   alias Boruta.Oauth.Client
   alias Boruta.Oauth.Token
 
-  @spec get([value: String.t()] | [id: String.t()] | [refresh_token: String.t()]) ::
+  # Codes, access tokens and agent tokens share the same cache keys. A cached
+  # token whose type is not in `types` is reported as not cached, so callers
+  # fall back to their type-filtered database query.
+  @spec get(
+          [value: String.t()] | [id: String.t()] | [refresh_token: String.t()],
+          types :: [String.t()]
+        ) ::
           {:ok, token :: Boruta.Oauth.Token.t()} | {:error, reason :: String.t()}
-  def get(value: value) do
-    case cache_backend().get!({Token, :value, value}) do
-      nil -> {:error, "Not cached."}
-      %Token{} = token -> {:ok, token}
-    end
-  end
+  def get([value: value], types), do: fetch({Token, :value, value}, types)
+  def get([id: id], types), do: fetch({Token, :id, id}, types)
 
-  def get(id: id) do
-    case cache_backend().get!({Token, :id, id}) do
-      nil -> {:error, "Not cached."}
-      %Token{} = token -> {:ok, token}
-    end
-  end
+  def get([refresh_token: refresh_token], types),
+    do: fetch({Token, :refresh_token, refresh_token}, types)
 
-  def get(refresh_token: refresh_token) do
-    case cache_backend().get!({Token, :refresh_token, refresh_token}) do
-      nil -> {:error, "Not cached."}
-      %Token{} = token -> {:ok, token}
+  defp fetch(key, types) do
+    case cache_backend().get!(key) do
+      %Token{type: type} = token ->
+        if type in types, do: {:ok, token}, else: {:error, "Not cached."}
+
+      nil ->
+        {:error, "Not cached."}
     end
   end
 
