@@ -35,6 +35,7 @@ defmodule Boruta.Openid do
   alias Boruta.Oauth.BearerToken
   alias Boruta.Oauth.Client
   alias Boruta.Oauth.Error
+  alias Boruta.Oauth.IdToken
   alias Boruta.Oauth.Token
   alias Boruta.Openid.Credential
   alias Boruta.Openid.CredentialResponse
@@ -217,14 +218,15 @@ defmodule Boruta.Openid do
            :ok <-
              maybe_verify_public_client_id(direct_post_params, code_chain, code.client),
            :ok <- check_client_metadata_policy(code_chain, direct_post_params),
-           :ok <-
-             maybe_check_presentation(
+           {:ok, credential_claims} <-
+             maybe_presentation_claims(
                direct_post_params,
                code.presentation_definition,
                code.client.trusted_authorities,
                code.client.trusted_hosts
              ),
            :ok <- maybe_check_resource_owner(direct_post_params, code.scope),
+           {:ok, id_token} <- direct_post_id_token(code, credential_claims, direct_post_params),
            {:ok, code} <-
              CodesAdapter.update_client_encryption(code, %{
                client_encryption_key: claims["client_encryption_key"],
@@ -232,7 +234,7 @@ defmodule Boruta.Openid do
              }),
            {:ok, _codes} <- maybe_revoke_code_chain(direct_post_params, code_chain) do
         module.direct_post_success(conn, %DirectPostResponse{
-          id_token: direct_post_params[:id_token],
+          id_token: id_token,
           vp_token: direct_post_params[:vp_token],
           code: code,
           code_chain: code_chain,
@@ -524,7 +526,7 @@ defmodule Boruta.Openid do
     end
   end
 
-  defp maybe_check_presentation(
+  defp maybe_presentation_claims(
          %{vp_token: vp_token, presentation_submission: presentation_submission},
          presentation_definition,
          trusted_authorities,
@@ -533,15 +535,15 @@ defmodule Boruta.Openid do
        when not is_nil(vp_token) do
     case Jason.decode(presentation_submission) do
       {:ok, presentation_submission} ->
-        case VerifiablePresentations.validate_presentation(
+        case VerifiablePresentations.presentation_claims(
                vp_token,
                presentation_submission,
                presentation_definition,
                trusted_authorities,
                trusted_hosts
              ) do
-          :ok ->
-            :ok
+          {:ok, _claims} = result ->
+            result
 
           {:error, error} ->
             error = %Error{
@@ -566,7 +568,7 @@ defmodule Boruta.Openid do
     end
   end
 
-  defp maybe_check_presentation(
+  defp maybe_presentation_claims(
          %{vp_token: vp_token},
          _presentation_definition,
          _trusted_authorities,
@@ -582,7 +584,12 @@ defmodule Boruta.Openid do
      }}
   end
 
-  defp maybe_check_presentation(_, _, _, _), do: :ok
+  defp maybe_presentation_claims(_, _, _, _), do: {:ok, []}
+
+  defp direct_post_id_token(_code, [], params), do: {:ok, params[:id_token]}
+
+  defp direct_post_id_token(code, credential_claims, _params),
+    do: IdToken.sign_presentation(code, credential_claims)
 
   defp maybe_check_resource_owner(%{id_token: id_token}, scope) when not is_nil(id_token) do
     case Authorization.ResourceOwner.authorize(id_token: id_token, scope: scope) do

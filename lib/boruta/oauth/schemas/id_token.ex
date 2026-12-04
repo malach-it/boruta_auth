@@ -48,6 +48,23 @@ defmodule Boruta.Oauth.IdToken do
     %{base_token | type: "id_token", value: value}
   end
 
+  @doc "Signs an ID token containing claims from a validated verifiable presentation."
+  @spec sign_presentation(Oauth.Token.t(), [map()]) :: {:ok, String.t()} | {:error, String.t()}
+  def sign_presentation(%Oauth.Token{client: client, sub: sub, nonce: nonce}, credential_claims) do
+    now = System.os_time(:second)
+
+    payload =
+      client
+      |> standard_claims(sub, now, now)
+      |> maybe_put_nonce(nonce)
+      |> Map.put("presented_credentials", credential_claims)
+
+    case Client.Crypto.id_token_sign(payload, client) do
+      jwt when is_binary(jwt) -> {:ok, jwt}
+      {:error, _reason} = error -> error
+    end
+  end
+
   defp payload(%{code: code} = tokens, nonce, acc) do
     tokens
     |> Map.put(:base_token, code)
@@ -86,13 +103,19 @@ defmodule Boruta.Oauth.IdToken do
 
     resource_owners().claims(%{resource_owner | client_id: client.id}, scope)
     |> Map.merge(format_claims(resource_owner.extra_claims))
-    |> Map.put("sub", sub)
-    |> Map.put("iss", Did.controller(client.did) || issuer())
-    |> Map.put("aud", client.id)
-    |> Map.put("iat", iat)
-    |> Map.put("auth_time", auth_time)
-    |> Map.put("exp", iat + client.id_token_ttl)
+    |> Map.merge(standard_claims(client, sub, iat, auth_time))
     |> maybe_put_nonce(nonce)
+  end
+
+  defp standard_claims(client, sub, iat, auth_time) do
+    %{
+      "sub" => sub,
+      "iss" => Did.controller(client.did) || issuer(),
+      "aud" => client.id,
+      "iat" => iat,
+      "auth_time" => auth_time,
+      "exp" => iat + client.id_token_ttl
+    }
   end
 
   # Only include nonce claim in id_token if it was provided in the authorization request.

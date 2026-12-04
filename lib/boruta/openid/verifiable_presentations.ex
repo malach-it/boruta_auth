@@ -92,6 +92,28 @@ defmodule Boruta.Openid.VerifiablePresentations do
         trusted_authorities \\ nil,
         trusted_hosts \\ nil
       ) do
+    case presentation_claims(
+           vp_token,
+           presentation_submission,
+           presentation_definition,
+           trusted_authorities,
+           trusted_hosts
+         ) do
+      {:ok, _claims} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc "Returns the credential claims from a validated presentation, in descriptor order."
+  @spec presentation_claims(String.t(), map(), map(), term(), term()) ::
+          {:ok, [map()]} | {:error, String.t()}
+  def presentation_claims(
+        vp_token,
+        presentation_submission,
+        presentation_definition,
+        trusted_authorities,
+        trusted_hosts
+      ) do
     with :ok <-
            ExJsonSchema.Validator.validate(
              Schema.presentation_submission(),
@@ -104,27 +126,27 @@ defmodule Boruta.Openid.VerifiablePresentations do
              presentation_submission["descriptor_map"]
            ),
          {:ok, _jwk, vp_claims} <- validate_signature(vp_token) do
-      Enum.reduce_while(
-        Enum.zip(
-          presentation_definition["input_descriptors"],
-          presentation_submission["descriptor_map"]
-        ),
-        {:error, "No credentials presented."},
-        fn {descriptor, map}, _acc ->
-          credential = get_in(vp_claims, extract_path(map["path_nested"]["path"]))
+      presentation_definition["input_descriptors"]
+      |> Enum.zip(presentation_submission["descriptor_map"])
+      |> Enum.reduce_while({:ok, []}, fn {descriptor, map}, {:ok, acc} ->
+        credential = get_in(vp_claims, extract_path(map["path_nested"]["path"]))
 
-          case validate_credential(
-                 credential,
-                 descriptor,
-                 extract_format(map),
-                 trusted_authorities,
-                 trusted_hosts
-               ) do
-            :ok -> {:cont, :ok}
-            {:error, error} -> {:halt, {:error, map["id"] <> " " <> error}}
-          end
+        case credential_claims(
+               credential,
+               descriptor,
+               extract_format(map),
+               trusted_authorities,
+               trusted_hosts
+             ) do
+          {:ok, claims} -> {:cont, {:ok, [claims | acc]}}
+          {:error, error} -> {:halt, {:error, map["id"] <> " " <> error}}
         end
-      )
+      end)
+      |> case do
+        {:ok, []} -> {:error, "No credentials presented."}
+        {:ok, claims} -> {:ok, Enum.reverse(claims)}
+        {:error, _reason} = error -> error
+      end
     else
       {:error, errors} when is_list(errors) ->
         {:error, Enum.join(errors, ", ")}
@@ -171,49 +193,55 @@ defmodule Boruta.Openid.VerifiablePresentations do
         format,
         trusted_authorities \\ nil,
         trusted_hosts \\ nil
-      )
-
-  def validate_credential(
-        credential,
-        descriptor,
-        "jwt_vc",
-        trusted_authorities,
-        trusted_hosts
       ) do
-    with {:ok, _jwk, claims} <- validate_trusted_signature(credential),
-         :ok <- validate_expiration(claims),
-         :ok <- validate_valid_from(claims),
-         :ok <- validate_status_list(claims, trusted_authorities, trusted_hosts) do
-      validate_constraints(claims, descriptor)
+    case credential_claims(credential, descriptor, format, trusted_authorities, trusted_hosts) do
+      {:ok, _claims} -> :ok
+      {:error, _reason} = error -> error
     end
   end
 
-  def validate_credential(
-        credential,
-        descriptor,
-        "vc+sd-jwt",
-        _trusted_authorities,
-        _trusted_hosts
-      ) do
+  defp credential_claims(
+         credential,
+         descriptor,
+         "jwt_vc",
+         trusted_authorities,
+         trusted_hosts
+       ) do
+    with {:ok, _jwk, claims} <- validate_trusted_signature(credential),
+         :ok <- validate_expiration(claims),
+         :ok <- validate_valid_from(claims),
+         :ok <- validate_status_list(claims, trusted_authorities, trusted_hosts),
+         :ok <- validate_constraints(claims, descriptor) do
+      {:ok, claims}
+    end
+  end
+
+  defp credential_claims(
+         credential,
+         descriptor,
+         "vc+sd-jwt",
+         _trusted_authorities,
+         _trusted_hosts
+       ) do
     with {:ok, jwt, disclosures} <- decode_sd_jwt(credential),
          {:ok, _jwk, claims} <- validate_signature(jwt),
          :ok <- validate_expiration(claims),
          {:ok, disclosed_claims} <- validate_disclosures(claims, disclosures),
-         :ok <- validate_disclosure_statuses(claims, disclosures) do
-      claims
-      |> Map.merge(disclosed_claims)
-      |> validate_constraints(descriptor)
+         :ok <- validate_disclosure_statuses(claims, disclosures),
+         presented_claims = Map.merge(claims, disclosed_claims),
+         :ok <- validate_constraints(presented_claims, descriptor) do
+      {:ok, Map.drop(presented_claims, ["_sd", "_sd_alg"])}
     end
   end
 
-  def validate_credential(
-        _credential,
-        _descriptor,
-        format,
-        _trusted_authorities,
-        _trusted_hosts
-      ),
-      do: {:error, "format \"#{format}\" is not supported"}
+  defp credential_claims(
+         _credential,
+         _descriptor,
+         format,
+         _trusted_authorities,
+         _trusted_hosts
+       ),
+       do: {:error, "format \"#{format}\" is not supported"}
 
   defp decode_sd_jwt(credential) when is_binary(credential) do
     case String.split(credential, "~") do

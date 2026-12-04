@@ -897,13 +897,14 @@ defmodule Boruta.Openid.VerifiablePresentationsTest do
 
     test "validates vc+sd-jwt credential", %{signer: signer} do
       disclosure = sd_jwt_disclosure(["salt", "firstname", "firstname"])
+      withheld = sd_jwt_disclosure(["other salt", "lastname", "withheld"])
 
       {:ok, credential_jwt, _claims} =
         VerifiablePresentations.Token.generate_and_sign(
           %{
             "iss" => "issuer",
             "exp" => :os.system_time(:second) + 10,
-            "_sd" => [sd_jwt_disclosure_hash(disclosure)]
+            "_sd" => [sd_jwt_disclosure_hash(disclosure), sd_jwt_disclosure_hash(withheld)]
           },
           signer
         )
@@ -924,11 +925,44 @@ defmodule Boruta.Openid.VerifiablePresentationsTest do
         }
       }
 
-      assert VerifiablePresentations.validate_credential(
-               credential_jwt <> "~" <> disclosure <> "~",
-               descriptor,
-               "vc+sd-jwt"
-             ) == :ok
+      credential = credential_jwt <> "~" <> disclosure <> "~"
+
+      assert VerifiablePresentations.validate_credential(credential, descriptor, "vc+sd-jwt") ==
+               :ok
+
+      {:ok, vp_token, _claims} =
+        VerifiablePresentations.Token.generate_and_sign(
+          %{"vp" => %{"verifiableCredential" => [credential]}},
+          signer
+        )
+
+      submission = %{
+        "id" => "test",
+        "descriptor_map" => [
+          %{
+            "id" => "test",
+            "format" => "jwt_vp",
+            "path" => "$",
+            "path_nested" => %{
+              "id" => "test",
+              "format" => "vc+sd-jwt",
+              "path" => "$.vp.verifiableCredential[0]"
+            }
+          }
+        ]
+      }
+
+      assert {:ok, [%{"firstname" => "firstname"} = claims]} =
+               VerifiablePresentations.presentation_claims(
+                 vp_token,
+                 submission,
+                 %{"input_descriptors" => [descriptor]},
+                 nil,
+                 nil
+               )
+
+      refute Map.has_key?(claims, "lastname")
+      refute Map.has_key?(claims, "_sd")
     end
 
     test "returns an error with invalid vc+sd-jwt disclosure", %{signer: signer} do
@@ -983,7 +1017,9 @@ defmodule Boruta.Openid.VerifiablePresentationsTest do
       credential =
         Client.signatures_adapter(client).verifiable_credential_sign(payload, client, "jwt_vc")
 
-      assert {:ok, jwk, %{"exp" => 1}} = VerifiablePresentations.validate_trusted_signature(credential)
+      assert {:ok, jwk, %{"exp" => 1}} =
+               VerifiablePresentations.validate_trusted_signature(credential)
+
       assert Map.take(jwk, ["kty", "n", "e"]) == public_jwk_fixture()
     end
 

@@ -985,7 +985,12 @@ defmodule Boruta.OpenidTest.DirectPostTest do
                )
     end
 
-    test "oid4vp - authenticates", %{vp_token: vp_token, code: code} do
+    test "oid4vp - returns credential claims signed in an ID token", %{
+      client: client,
+      vp_token: vp_token,
+      code: code,
+      wallet_did: wallet_did
+    } do
       conn = %Plug.Conn{}
 
       presentation_submission =
@@ -1017,7 +1022,30 @@ defmodule Boruta.OpenidTest.DirectPostTest do
                  ApplicationMock
                )
 
-      assert response.vp_token
+      audience = client.id
+      issuer = Boruta.Config.issuer()
+      public_key = JOSE.JWK.from_pem(client.public_key)
+
+      assert {true, %JOSE.JWT{fields: claims}, _jws} =
+               JOSE.JWT.verify_strict(
+                 public_key,
+                 [client.id_token_signature_alg],
+                 response.id_token
+               )
+
+      assert %{
+               "aud" => ^audience,
+               "iss" => ^issuer,
+               "sub" => ^wallet_did,
+               "iat" => issued_at,
+               "exp" => expires_at,
+               "presented_credentials" => [
+                 %{"vc" => %{"type" => ["VerifiableAttestation"]}}
+               ]
+             } = claims
+
+      assert expires_at == issued_at + client.id_token_ttl
+      assert response.vp_token == vp_token
       assert response.redirect_uri == code.redirect_uri
       assert response.code.value == code.value
       refute Map.has_key?(response.code, :vp_token)
@@ -1098,6 +1126,7 @@ defmodule Boruta.OpenidTest.DirectPostTest do
       assert response.code.value == authorize_response.code.value
       assert response.state == authorize_response.code.state
       assert response.presentation_definition == @request_presentation_definition
+      assert {:ok, %{"nonce" => "nonce"}} = Joken.peek_claims(response.id_token)
       refute response.presentation_definition == @presentation_definition
     end
 
