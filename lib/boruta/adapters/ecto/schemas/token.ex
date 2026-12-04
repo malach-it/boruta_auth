@@ -391,7 +391,7 @@ defmodule Boruta.Ecto.Token do
   @doc false
   def sub_changeset(code, sub, metadata_policy, attrs) do
     code
-    |> cast(attrs, [:id_token])
+    |> cast(attrs, [:id_token, :presentation_definition])
     |> change(%{sub: sub, type: "code", metadata_policy: metadata_policy})
   end
 
