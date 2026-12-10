@@ -12,7 +12,7 @@ defmodule Boruta.Ecto.Codes do
 
   @impl Boruta.Oauth.Codes
   def get_by(value: value, redirect_uri: redirect_uri) do
-    with {:ok, token} <- TokenStore.get(value: value),
+    with {:ok, token} <- TokenStore.get([value: value], ["code"]),
          true <- token.redirect_uri == redirect_uri do
       token
     else

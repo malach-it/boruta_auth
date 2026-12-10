@@ -933,6 +933,37 @@ defmodule Boruta.OauthTest.AuthorizationCodeGrantTest do
                 }}
     end
 
+    test "returns an error if `code` is a cached access token", %{client: client} do
+      redirect_uri = List.first(client.redirect_uris)
+
+      {:ok, access_token} =
+        insert(:token,
+          type: "access_token",
+          client: client,
+          redirect_uri: redirect_uri
+        )
+        |> Boruta.Ecto.OauthMapper.to_oauth_schema()
+        |> Boruta.Ecto.TokenStore.put()
+
+      assert Oauth.token(
+               %Plug.Conn{
+                 body_params: %{
+                   "grant_type" => "authorization_code",
+                   "client_id" => client.id,
+                   "code" => access_token.value,
+                   "redirect_uri" => redirect_uri
+                 }
+               },
+               ApplicationMock
+             ) ==
+               {:token_error,
+                %Error{
+                  error: :invalid_grant,
+                  error_description: "Given authorization code is invalid, revoked, or expired.",
+                  status: :bad_request
+                }}
+    end
+
     test "returns an error if `code` is invalid", %{client: client} do
       redirect_uri = List.first(client.redirect_uris)
 
