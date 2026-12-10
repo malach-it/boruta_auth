@@ -20,7 +20,7 @@ defmodule Boruta.Ecto.AgentTokens do
     end
   end
 
-  defp get_by(:from_cache, attrs), do: TokenStore.get(attrs)
+  defp get_by(:from_cache, attrs), do: TokenStore.get(attrs, ["agent_token"])
 
   defp get_by(:from_database, value: value) do
     with %Token{} = token <-

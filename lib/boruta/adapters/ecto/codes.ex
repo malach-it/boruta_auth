@@ -13,7 +13,7 @@ defmodule Boruta.Ecto.Codes do
 
   @impl Boruta.Oauth.Codes
   def get_by(value: value, redirect_uri: redirect_uri) do
-    with {:ok, token} <- TokenStore.get(value: value),
+    with {:ok, token} <- TokenStore.get([value: value], ["code", "preauthorized_code"]),
          true <- token.redirect_uri == redirect_uri do
       token
     else
@@ -39,7 +39,7 @@ defmodule Boruta.Ecto.Codes do
 
   def get_by(id: id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
-         {:ok, token} <- TokenStore.get(id: id) do
+         {:ok, token} <- TokenStore.get([id: id], ["code", "preauthorized_code"]) do
       token
     else
       :error ->
@@ -61,7 +61,7 @@ defmodule Boruta.Ecto.Codes do
   end
 
   def get_by(value: value) do
-    case TokenStore.get(value: value) do
+    case TokenStore.get([value: value], ["code", "preauthorized_code"]) do
       {:ok, token} ->
         token
 

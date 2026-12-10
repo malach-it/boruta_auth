@@ -552,7 +552,7 @@ defmodule Boruta.OauthTest.PreauthorizedCodeGrantTest do
       previous_code = code.value
 
       assert {:ok, %Oauth.Token{previous_code: ^previous_code}} =
-               Ecto.TokenStore.get(value: preauthorized_code)
+               Ecto.TokenStore.get([value: preauthorized_code], ["preauthorized_code"])
 
       assert %Ecto.Token{previous_code: ^previous_code, resource: ^resource} =
                Repo.get_by(Boruta.Ecto.Token, value: preauthorized_code)
