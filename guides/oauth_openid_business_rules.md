@@ -468,6 +468,8 @@ These rules apply to authorization endpoints that redirect to a client.
 - Access tokens, refresh tokens, agent tokens, and agent refresh tokens can be
   revoked.
 - Token type hints are supported.
+- Only tokens issued to the requesting client can be revoked. A request for
+  another client's token returns success and leaves the token unchanged.
 - Revoking an unknown token is idempotent and returns success.
 - A client with `public_revoke` enabled can revoke without a client secret.
 
