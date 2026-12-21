@@ -5,10 +5,12 @@ defmodule Boruta.OauthTest.RevokeTest do
   import Boruta.Factory
   import Mox
 
+  alias Boruta.Ecto.TokenStore
   alias Boruta.Oauth
   alias Boruta.Oauth.ApplicationMock
   alias Boruta.Oauth.Error
   alias Boruta.Oauth.ResourceOwner
+  alias Boruta.Oauth.Token
   alias Boruta.Support.ResourceOwners
   alias Boruta.Support.User
 
@@ -204,7 +206,12 @@ defmodule Boruta.OauthTest.RevokeTest do
       }, ApplicationMock)
     end
 
-    test "revoke token if client has public revocation", %{public_revoke_client: client, token: token, resource_owner: resource_owner} do
+    test "revoke token if client has public revocation", %{
+      public_revoke_client: client,
+      resource_owner: resource_owner
+    } do
+      token = insert(:token, client: client, scope: "scope", sub: resource_owner.sub)
+
       ResourceOwners
       |> expect(:get_by, 3, fn(_params) -> {:ok, resource_owner} end)
 
@@ -214,6 +221,125 @@ defmodule Boruta.OauthTest.RevokeTest do
       assert Boruta.AccessTokensAdapter.get_by(value: token.value).revoked_at
       assert revoked_token.revoked_at
     end
+
+    test "public revocation without a secret leaves another client's token active", %{
+      public_revoke_client: client,
+      token: token,
+      resource_owner: resource_owner
+    } do
+      stub(ResourceOwners, :get_by, fn _params -> {:ok, resource_owner} end)
+
+      conn = %Plug.Conn{body_params: %{"token" => token.value, "client_id" => client.id}}
+
+      assert {:revoke_success, nil} = Oauth.revoke(conn, ApplicationMock)
+      assert_unrevoked(token, Boruta.AccessTokensAdapter)
+    end
+
+    test "public revocation without a secret leaves another client's refresh token active", %{
+      public_revoke_client: client,
+      token: token,
+      resource_owner: resource_owner
+    } do
+      stub(ResourceOwners, :get_by, fn _params -> {:ok, resource_owner} end)
+
+      conn = %Plug.Conn{
+        body_params: %{
+          "token" => token.refresh_token,
+          "token_type_hint" => "refresh_token",
+          "client_id" => client.id
+        }
+      }
+
+      assert {:revoke_success, nil} = Oauth.revoke(conn, ApplicationMock)
+      assert_unrevoked(token, Boruta.AccessTokensAdapter)
+    end
+
+    test "revoking the client's own token twice succeeds", %{
+      client: client,
+      token: token,
+      resource_owner: resource_owner
+    } do
+      stub(ResourceOwners, :get_by, fn _params -> {:ok, resource_owner} end)
+      conn = revoke_conn(client, token.value)
+
+      assert {:revoke_success, first} = Oauth.revoke(conn, ApplicationMock)
+      assert first.revoked_at
+      assert {:revoke_success, second} = Oauth.revoke(conn, ApplicationMock)
+      assert second.revoked_at
+      assert Repo.get!(Boruta.Ecto.Token, token.id).revoked_at
+    end
+
+    test "rejects a client without the revoke grant even for its own token" do
+      client = insert(:client, confidential: true, supported_grant_types: ["client_credentials"])
+      token = insert(:token, client: client)
+
+      assert {:revoke_error, %Error{error: :unsupported_grant_type}} =
+               Oauth.revoke(revoke_conn(client, token.value), ApplicationMock)
+
+      assert_unrevoked(token, Boruta.AccessTokensAdapter)
+    end
+  end
+
+  describe "revocation by another confidential client" do
+    for {type, adapter} <- [
+          {"access_token", Boruta.AccessTokensAdapter},
+          {"agent_token", Boruta.AgentTokensAdapter}
+        ],
+        field <- [:value, :refresh_token],
+        hint <- [nil, "access_token", "refresh_token"] do
+      test "leaves #{type} active by #{field} with hint #{inspect(hint)}" do
+        client = insert(:client, confidential: true)
+        token = insert(:token, type: unquote(type))
+        conn = revoke_conn(client, Map.fetch!(token, unquote(field)), unquote(hint))
+
+        assert {:revoke_success, nil} = Oauth.revoke(conn, ApplicationMock)
+        assert_unrevoked(token, unquote(adapter))
+      end
+    end
+
+    test "leaves a prewarmed cached token active in both cache keys and database" do
+      client = insert(:client, confidential: true)
+      token = insert(:token, type: "access_token")
+
+      # Warm TokenStore before the cross-client revocation attempt
+      assert %Token{id: token_id} =
+               Boruta.AccessTokensAdapter.get_by(value: token.value)
+
+      assert token_id == token.id
+
+      conn = revoke_conn(client, token.value)
+      assert {:revoke_success, nil} = Oauth.revoke(conn, ApplicationMock)
+
+      assert {:ok, cached_by_value} = TokenStore.get([value: token.value], ["access_token"])
+
+      assert {:ok, cached_by_refresh} =
+               TokenStore.get([refresh_token: token.refresh_token], ["access_token"])
+
+      assert cached_by_value.id == token.id
+      assert is_nil(cached_by_value.revoked_at)
+      assert is_nil(cached_by_value.refresh_token_revoked_at)
+      assert cached_by_refresh.id == token.id
+      assert is_nil(cached_by_refresh.revoked_at)
+      assert is_nil(cached_by_refresh.refresh_token_revoked_at)
+      assert_unrevoked(token, Boruta.AccessTokensAdapter)
+    end
+  end
+
+  defp assert_unrevoked(token, adapter) do
+    stored = Repo.get!(Boruta.Ecto.Token, token.id)
+    cached = adapter.get_by(value: token.value)
+
+    assert is_nil(stored.revoked_at)
+    assert is_nil(stored.refresh_token_revoked_at)
+    assert is_nil(cached.revoked_at)
+    assert is_nil(cached.refresh_token_revoked_at)
+  end
+
+  defp revoke_conn(client, value, hint \\ nil) do
+    %{req_headers: headers} = using_basic_auth(client.id, client.secret)
+    params = %{"token" => value}
+    params = if hint, do: Map.put(params, "token_type_hint", hint), else: params
+    %Plug.Conn{body_params: params, req_headers: headers}
   end
 
   defp using_basic_auth(username, password) do
